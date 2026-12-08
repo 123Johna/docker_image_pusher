@@ -29,7 +29,6 @@ jobs:
     - name: Maximize build space
       uses: easimon/maximize-build-space@master
       with:
-
         root-reserve-mb: 2048
         swap-size-mb: 128
         remove-dotnet: 'true'
@@ -49,6 +48,29 @@ jobs:
         df -hT
         echo "=============================================================================="
 
+    # ===== 新增：检查磁盘大户 + 开工前彻底清理已有镜像/缓存 =====
+    - name: Inspect & clean docker disk usage
+      run: |
+        echo "===== 磁盘总览 ====="
+        df -hT
+        echo "===== 根目录占用 TOP15 (定位非 docker 的元凶) ====="
+        sudo du -xh --max-depth=1 / 2>/dev/null | sort -rh | head -n 15
+        echo "===== /var/lib/docker 各子目录占用 ====="
+        sudo du -sh /var/lib/docker/* 2>/dev/null | sort -rh
+        echo "===== Docker 资源占用汇总 ====="
+        docker system df
+        echo "===== 现存镜像(按大小降序) ====="
+        docker images --format '{{.Repository}}:{{.Tag}}  {{.Size}}  {{.ID}}' | sort -rh
+        echo "===== 现存容器 ====="
+        docker ps -aq
+        echo "===== 开工前彻底清理 ====="
+        docker rm -f $(docker ps -aq) 2>/dev/null || true
+        docker system prune -af --volumes || true
+        docker builder prune -af || true
+        echo "===== 清理后 ====="
+        docker system df
+        df -hT
+
     - name: Checkout Code
       uses: actions/checkout@v4
 
@@ -67,7 +89,7 @@ jobs:
             if echo "$line" | grep -q '^\s*#'; then
                 continue
             fi
-            
+
             # 获取镜像的完整名称，例如kasmweb/nginx:1.25.3（命名空间/镜像名:版本号）
             image=$(echo "$line" | awk '{print $NF}')
             # 将@sha256:等字符删除
@@ -84,7 +106,7 @@ jobs:
             # 获取镜像名例如nginx
             image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
             echo "image_name: $image_name"
-            
+
             # 如果镜像存在于数组中，则添加temp_map
             if [[ -n "${temp_map[$image_name]}" ]]; then
                  # 如果temp_map已经存在镜像名，判断是不是同一命名空间
@@ -95,17 +117,17 @@ jobs:
             else
                 # 存镜像的命名空间
                 temp_map[$image_name]=$name_space
-            fi       
+            fi
         done < images.txt
-        
-        
+
+
         while IFS= read -r line || [ -n "$line" ]; do
             # 忽略空行与注释
             [[ -z "$line" ]] && continue
             if echo "$line" | grep -q '^\s*#'; then
                 continue
             fi
-        
+
             echo "docker pull $line"
             docker pull $line
             platform=$(echo "$line" | awk -F'--platform[ =]' '{if (NF>1) print $2}' | awk '{print $1}')
@@ -126,7 +148,7 @@ jobs:
             name_space=$(echo "$image" | awk -F'/' '{if (NF==3) print $2; else if (NF==2) print $1; else print ""}')
             # 获取镜像名例  例如nginx
             image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
-        
+
             name_space_prefix=""
             # 如果镜像名重名
             if [[ -n "${duplicate_images[$image_name]}" ]]; then
@@ -135,7 +157,7 @@ jobs:
                   name_space_prefix="${name_space}_"
                fi
             fi
-            
+
             # 将@sha256:等字符删除
             image_name_tag="${image_name_tag%%@*}"
             new_image="$ALIYUN_REGISTRY/$ALIYUN_NAME_SPACE/$platform_prefix$name_space_prefix$image_name_tag"
@@ -146,12 +168,27 @@ jobs:
             echo "开始清理磁盘空间"
             echo "=============================================================================="
             df -hT
+            docker system df
             echo "=============================================================================="
-            docker rmi $image
-            docker rmi $new_image
+            # 删除时加 || true，避免个别镜像删不掉直接把整个 step 打断、导致后续清理全部跳过
+            docker rmi $image || true
+            docker rmi $new_image || true
+            # 清理仅删标签后残留的悬空镜像/层，这是原配置缺失的关键一步
+            docker image prune -f >/dev/null 2>&1 || true
             echo "磁盘空间清理完毕"
             echo "=============================================================================="
             df -hT
-            echo "=============================================================================="     
-            
+            echo "=============================================================================="
+
         done < images.txt
+
+    # ===== 新增：无论成功失败都执行的兜底清理 + 最终状态 =====
+    - name: Final cleanup (always run)
+      if: always()
+      run: |
+        echo "===== 收尾清理 ====="
+        docker system prune -af --volumes || true
+        docker builder prune -af || true
+        echo "===== 最终磁盘状态 ====="
+        df -hT
+        docker system df
