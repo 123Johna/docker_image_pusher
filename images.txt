@@ -2,5 +2,4 @@ portainer/kubectl-shell:latest
 jenkins/inbound-agent:3148.v532a_7e715ee3-1
 istio/pilot:1.31.5
 istio/proxyv2:1.31.5
-istio/install-cni:1.31.5
 
